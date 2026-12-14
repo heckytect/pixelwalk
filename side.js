@@ -982,5 +982,5 @@ function key(k, down) {
   else if (k === ' ' || k === 'z' || k === 'k') pressed.jumpUp = true;
 }
 function enterAt(x, y) { const e = nearestEdge(x, y, 6); return e ? (() => build(chain(e.a, e.b, e.r), null, x, y)) : null; }
-return { enterAt, frame, draw, key, act, physics, roadName, near, get P() { return P; }, get J() { return J; }, get N() { return N; }, get name() { return roadName(P.x); } };
+return { enterAt, frame, draw, key, act, physics, roadName, near, reset() { NODES = null; NID = 0; }, get P() { return P; }, get J() { return J; }, get N() { return N; }, get name() { return roadName(P.x); } };
 })();
