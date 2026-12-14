@@ -1,0 +1,937 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Pixel Walk: Pililla, Rizal</title>
+<meta name="claude:search" content="A tilted 3/4-view pixel-art walking and platforming game of the town of Pililla, Rizal, built from OpenStreetMap roads, buildings and landmarks with real elevation. Walk, run or bike through the barangays, the poblacion, the lakeshore and the wind farm while a 4x-speed clock cycles day and night and the weather changes. Step onto any real street and the camera swings into a side-view platformer along it: run, jump, wall-jump and dash over roofs and jeepneys, and turn into side roads at junctions. Includes a minimap and a full map for fast travel. Similar to a retro RPG overworld or a pixel city explorer.">
+<style>
+html,body{margin:0;height:100%;background:#0d1117;overflow:hidden;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#f4efe1}
+canvas{display:block}
+#c,#o{position:fixed;inset:0;width:100%;height:100%}
+#c{image-rendering:pixelated}
+#o{pointer-events:none}
+.hud{position:fixed;background:rgba(16,18,26,.82);border:2px solid #f4efe1;padding:7px 10px;font-size:13px;line-height:1.5;box-shadow:3px 3px 0 rgba(0,0,0,.5)}
+#clock{top:10px;left:10px;min-width:190px}
+#clock b{font-size:20px;letter-spacing:1px}
+#loc{top:10px;right:10px;text-align:right;max-width:48vw}
+#loc b{font-size:15px;color:#ffd36b}
+#card{left:50%;top:10px;transform:translateX(-50%);width:min(520px,86vw);display:none}
+#card b{color:#ffd36b}
+#help{left:10px;bottom:10px;font-size:11px;opacity:.9}
+#mini{position:fixed;right:10px;bottom:10px;width:150px;height:150px;border:2px solid #f4efe1;image-rendering:pixelated;background:#21456e;cursor:pointer}
+#mapv{position:fixed;inset:0;background:rgba(8,10,16,.94);display:none}
+#mapc{position:absolute;left:0;top:0;cursor:crosshair;image-rendering:pixelated}
+#side{position:absolute;right:0;top:0;bottom:0;width:270px;border-left:2px solid #f4efe1;display:flex;flex-direction:column;background:#12151d}
+#side h2{font-size:14px;margin:10px 12px 4px}
+#side p{font-size:11px;margin:0 12px 8px;opacity:.8}
+#q{margin:0 12px 8px;padding:6px;font:inherit;background:#0d1117;color:#f4efe1;border:1px solid #f4efe1}
+#list{overflow:auto;flex:1;padding:0 6px 10px}
+#list button{display:block;width:100%;text-align:left;font:12px inherit;font-family:inherit;color:#f4efe1;background:none;border:0;padding:4px 6px;cursor:pointer}
+#list button:hover,#list button:focus{background:#2a3142;outline:none}
+#list .h{color:#ffd36b;font-size:11px;padding:8px 6px 2px}
+#pad{position:fixed;left:14px;bottom:60px;display:none;touch-action:none}
+#pad button,#tbtn button{width:52px;height:52px;margin:2px;font-size:20px;background:rgba(16,18,26,.7);color:#f4efe1;border:2px solid #f4efe1}
+#tbtn{position:fixed;right:170px;bottom:14px;display:none}
+@media (max-width:700px){#tbtn{right:10px;bottom:170px;width:116px}#help{display:none}.hud{font-size:10px;padding:4px 6px}#clock{min-width:0}#clock b{font-size:14px}#loc{max-width:50vw}#card{top:auto;bottom:300px;left:10px;right:10px;transform:none;width:auto}}
+#load{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font-size:16px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas><canvas id="o"></canvas>
+<div id="load">Loading Pililla…</div>
+<div class="hud" id="clock"></div>
+<div class="hud" id="loc"></div>
+<div class="hud" id="card"></div>
+<div class="hud" id="help">Map: WASD / arrows walk · walk onto a street to enter it in side view<br>Street: ← → run · Space / Z jump (hold = higher) · X dash · jump at walls to wall-jump<br>Street: hold ▲ / ▼ at a junction to turn, elsewhere to step off · ↓+jump: drop through<br>Shift: run · B: bike · M: map · N: +1 h · R: weather · H: hide<br><span style="opacity:.7">Map data © OpenStreetMap contributors (ODbL) · elevation SRTM</span></div>
+<canvas id="mini" width="150" height="150" title="Open map (M)"></canvas>
+<div id="mapv"><canvas id="mapc"></canvas><div id="side"><h2>Map of Pililla</h2><p>Click the map or a place to travel there. Esc or M closes.</p><input id="q" type="search" placeholder="Search places…" aria-label="Search places"><div id="list"></div></div></div>
+<div id="pad"><div style="margin-left:56px"><button data-k="ArrowUp">▲</button></div><div><button data-k="ArrowLeft">◀</button><button data-k="ArrowDown">▼</button><button data-k="ArrowRight">▶</button></div></div>
+<div id="tbtn"><button data-t="b">🚲</button><button data-t="m">🗺</button><button data-t="x">💨</button><button data-t=" ">⤒</button></div>
+<script src="data/data.js?v=2"></script>
+<script>
+'use strict';
+const M = window.META, W = M.W, H = M.H;
+const [LA0, LA1, LO0, LO1] = M.bbox;
+const KX = Math.cos((LA0 + LA1) / 2 * Math.PI / 180) * 111320 / M.T, KY = 110574 / M.T;
+const TS = 16, TIME_SCALE = 4;
+// tile ids: keep in sync with tools/build_map.py
+const GRASS = 1, PADDY = 2, HILL = 3, LAKE = 5, RIVER = 6, ROAD_MAJOR = 8, ROAD = 9, PATH = 10, PAVED = 11,
+  CEMETERY = 13, PARK = 14, PITCH = 15, POOL = 16, SCHOOLYARD = 17, ROCK = 18, BRIDGE = 20,
+  CHURCH = 40, SCHOOL_B = 41, CIVIC = 42, MARKET = 43, HOSPITAL = 44, ROOF = 45, INDUSTRIAL = 46;
+// decor ids
+const TREE = 1, PALM = 2, BANANA = 3, BUSH = 4, HUT = 5, TOMB = 6, LAMP = 7, BOULDER = 8;
+const SOLID_DECOR = [0, 1, 1, 1, 0, 1, 0, 0, 1];
+let G;
+const tile = (x, y) => (x < 0 || y < 0 || x >= W || y >= H) ? LAKE : G[y * W + x];
+const isWater = t => t === LAKE || t === RIVER;
+const isBld = t => t >= 32;
+
+function hash(x, y) {
+  let h = (x * 374761393 + y * 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const lerp = (a, b, t) => a + (b - a) * t, clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+
+function elevAt(x, y) {
+  const E = M.elev, la = LA1 - (y + .5) / KY, lo = LO0 + (x + .5) / KX;
+  let fy = (la - E.lats[0]) / (E.lats[1] - E.lats[0]), fx = (lo - E.lons[0]) / (E.lons[1] - E.lons[0]);
+  fy = clamp(fy, 0, E.lats.length - 1.001); fx = clamp(fx, 0, E.lons.length - 1.001);
+  // Catmull-Rom bicubic: smooth slopes, so the relief shading has no seams at grid cells
+  const i = fy | 0, j = fx | 0, ty = fy - i, tx = fx - j, n = E.lons.length, m = E.lats.length;
+  const v = (a, b) => E.el[clamp(a, 0, m - 1) * n + clamp(b, 0, n - 1)];
+  const cr = (p0, p1, p2, p3, t) => p1 + .5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
+  const row = a => cr(v(a, j - 1), v(a, j), v(a, j + 1), v(a, j + 2), tx);
+  return cr(row(i - 1), row(i), row(i + 1), row(i + 2), ty);
+}
+const nearTurbine = (x, y) => M.turbines.some(t => Math.abs(t[0] - x) < 40 && Math.abs(t[1] - y) < 40);
+const roadish = t => t === ROAD_MAJOR || t === ROAD || t === BRIDGE;
+
+function decor(x, y) {
+  const t = tile(x, y), r = hash(x, y);
+  if (t !== ROAD_MAJOR && (roadish(tile(x + 1, y)) || roadish(tile(x - 1, y)) || roadish(tile(x, y + 1)) || roadish(tile(x, y - 1)))) return 0; // kerbs stay clear so every street can be stepped onto
+  switch (t) {
+    case GRASS: if (r < .028) return (hash(y, x) < .55 && elevAt(x, y) < 20) ? PALM : TREE;
+      if (r < .04) return BANANA; if (r < .055) return BUSH; return 0;
+    case HILL: {
+      const d = nearTurbine(x, y) ? .004 : .05 + clamp((elevAt(x, y) - 80) / 500, 0, .35);
+      if (r < d) return TREE; if (r < d + .03) return BUSH; if (r < d + .033) return BOULDER; return 0;
+    }
+    case PADDY: if (x % 14 === 0 || y % 10 === 0) return 0; if (r < .0012) return HUT; if (r < .0035) return PALM; return 0;
+    case PARK: return r < .06 ? TREE : 0;
+    case SCHOOLYARD: return r < .012 ? TREE : 0;
+    case CEMETERY: return (x % 3 === 0 && y % 2 === 0 && r < .8) ? TOMB : 0;
+    case ROCK: return r < .025 ? BOULDER : 0;
+    case ROAD_MAJOR:
+      if ((x + y) % 7 === 0 && r < .6 && (!roadish(tile(x + 1, y)) || !roadish(tile(x - 1, y)) || !roadish(tile(x, y + 1)) || !roadish(tile(x, y - 1)))) return LAMP;
+      return 0;
+  }
+  return 0;
+}
+function solid(x, y) {
+  if (x < 0 || y < 0 || x >= W || y >= H) return true;
+  const t = G[y * W + x];
+  if (t >= 32 || t === LAKE || t === RIVER || t === POOL) return true;
+  if (t !== HILL && SOLID_DECOR[decor(x, y)]) return true; // upland forest is walk-through, so you can't get boxed in
+  for (const tb of M.turbines) if ((tb[0] | 0) === x && (tb[1] | 0) === y) return true;
+  return false;
+}
+function hits(x, y) {
+  const hw = .28, hh = .2;
+  return solid(Math.floor(x - hw), Math.floor(y - hh)) || solid(Math.floor(x + hw), Math.floor(y - hh)) ||
+    solid(Math.floor(x - hw), Math.floor(y)) || solid(Math.floor(x + hw), Math.floor(y));
+}
+function freeSpot(x, y) {
+  for (let r = 0; r < 200; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+    const px = Math.floor(x) + dx + .5, py = Math.floor(y) + dy + .6;
+    if (!hits(px, py)) return [px, py];
+  }
+  return [x, y];
+}
+
+// ---------- pixel art (all generated here, no external images) ----------
+const cv = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+function sheet(n, fn, seed) {
+  const c = cv(16 * n, 16), g = c.getContext('2d');
+  for (let i = 0; i < n; i++) { g.save(); g.translate(i * 16, 0); fn(g, rng(seed * 101 + i), i); g.restore(); }
+  return c;
+}
+function speckle(g, r, base, cols, p) {
+  g.fillStyle = base; g.fillRect(0, 0, 16, 16);
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) if (r() < p) { g.fillStyle = cols[r() * cols.length | 0]; g.fillRect(x, y, 1, 1); }
+}
+const ART = {};
+function buildArt() {
+  ART[GRASS] = sheet(4, (g, r) => { speckle(g, r, '#5c9e45', ['#4f8f3c', '#6db350', '#548f3f'], .22); for (let k = 0; k < 3; k++) { const x = r() * 14 | 0, y = r() * 13 | 0; g.fillStyle = '#7cc15c'; g.fillRect(x, y, 1, 2); g.fillRect(x + 1, y + 1, 1, 2); } }, 1);
+  ART[HILL] = sheet(4, (g, r) => { speckle(g, r, '#4f8b3c', ['#417a33', '#5d9a45', '#6f9a4a'], .25); for (let k = 0; k < 4; k++) { const x = r() * 15 | 0, y = r() * 13 | 0; g.fillStyle = '#a3bd66'; g.fillRect(x, y, 1, 3); } }, 2);
+  ART[PADDY] = sheet(4, (g, r) => {
+    g.fillStyle = '#7db04e'; g.fillRect(0, 0, 16, 16);
+    for (let x = 1; x < 16; x += 3) for (let y = (r() * 2) | 0; y < 16; y += 2) { g.fillStyle = r() < .5 ? '#5f9636' : '#8fc25a'; g.fillRect(x, y, 1, 1 + (r() * 2 | 0)); }
+    for (let k = 0; k < 3; k++) { g.fillStyle = '#9fc7b5'; g.fillRect(r() * 16 | 0, r() * 16 | 0, 1, 1); }
+  }, 3);
+  const water = (base, hi, deep) => sheet(4, (g, r, f) => {
+    const rr = rng(77); g.fillStyle = base; g.fillRect(0, 0, 16, 16);
+    for (let k = 0; k < 6; k++) { g.fillStyle = deep; g.fillRect(rr() * 16 | 0, rr() * 16 | 0, 3, 1); }
+    for (let k = 0; k < 4; k++) { const x = (rr() * 16 + f * 2) % 16 | 0, y = rr() * 16 | 0; g.fillStyle = hi; g.fillRect(x, y, 3, 1); if (k % 2) g.fillRect((x + 1) % 16, y - 1, 1, 1); }
+  }, 4);
+  ART[LAKE] = water('#3d6fa3', '#6c9bc9', '#33618f');
+  ART[RIVER] = water('#4783b5', '#7fb0d8', '#3d73a1');
+  ART[ROAD_MAJOR] = sheet(4, (g, r) => speckle(g, r, '#56595f', ['#4b4e54', '#62656b', '#5c5f65'], .35), 5);
+  ART[ROAD] = sheet(4, (g, r) => { speckle(g, r, '#b3ab9c', ['#a59d8e', '#bdb6a8'], .25); g.fillStyle = '#9c9282'; g.fillRect(0, 0, 16, 1); if (r() < .3) { g.fillRect(r() * 12 | 0, 6, 3, 1); } }, 6);
+  ART[PATH] = sheet(4, (g, r) => speckle(g, r, '#b08a5a', ['#9c7a4e', '#c09a68', '#a58050'], .35), 7);
+  ART[PAVED] = sheet(4, (g, r) => { speckle(g, r, '#c8c0ae', ['#bfb7a4', '#d0c9b8'], .2); g.fillStyle = '#b3ab98'; g.fillRect(0, 0, 16, 1); g.fillRect(0, 8, 16, 1); g.fillRect(0, 0, 1, 16); g.fillRect(8, 0, 1, 16); }, 8);
+  ART[CEMETERY] = sheet(4, (g, r) => speckle(g, r, '#6aa654', ['#5f9a4a', '#78b25f'], .2), 9);
+  ART[PARK] = sheet(4, (g, r) => { speckle(g, r, '#5fae4a', ['#55a042', '#6cba55'], .2); for (let k = 0; k < 3; k++) { g.fillStyle = ['#f25f5c', '#ffe066', '#f7f7f7', '#c77dff'][r() * 4 | 0]; g.fillRect(r() * 15 | 0, r() * 15 | 0, 1, 1); } }, 10);
+  ART[PITCH] = sheet(4, (g, r) => speckle(g, r, '#b86e45', ['#a8623c', '#c47a50'], .2), 11);
+  ART[POOL] = sheet(4, (g, r, f) => { g.fillStyle = '#3cc0d8'; g.fillRect(0, 0, 16, 16); g.fillStyle = '#8fe3f0'; for (let k = 0; k < 3; k++) g.fillRect((r() * 14 + f) % 14 | 0, r() * 16 | 0, 2, 1); }, 12);
+  ART[SCHOOLYARD] = sheet(4, (g, r) => speckle(g, r, '#cdb985', ['#c0ab78', '#d8c796'], .3), 13);
+  ART[ROCK] = sheet(4, (g, r) => speckle(g, r, '#8d8a83', ['#7a776f', '#a19e96'], .4), 14);
+  ART[BRIDGE] = sheet(4, g => { g.fillStyle = '#8a6a44'; g.fillRect(0, 0, 16, 16); g.fillStyle = '#6d5234'; for (let y = 0; y < 16; y += 4) g.fillRect(0, y, 16, 1); }, 15);
+  // roofs
+  const roof = (base, dark, pattern) => sheet(4, (g, r) => {
+    g.fillStyle = base; g.fillRect(0, 0, 16, 16); g.fillStyle = dark;
+    if (pattern === 'gi') for (let x = 1; x < 16; x += 3) g.fillRect(x, 0, 1, 16);
+    if (pattern === 'tile') for (let y = 1; y < 16; y += 4) for (let x = (y % 8 ? 0 : 2); x < 16; x += 4) g.fillRect(x, y, 3, 1);
+    if (pattern === 'flat') { g.fillRect(0, 0, 16, 1); if (r() < .3) g.fillRect(r() * 10 | 0, r() * 10 | 0, 4, 3); }
+    if (pattern === 'tarp') { g.fillStyle = ['#2f7fd1', '#e0533d', '#f2c12e', '#3aa76d'][r() * 4 | 0]; g.fillRect(0, 0, 16, 16); g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(0, 7, 16, 2); }
+    for (let k = 0; k < 4; k++) { g.fillStyle = 'rgba(0,0,0,.12)'; g.fillRect(r() * 16 | 0, r() * 16 | 0, 2, 1); }
+  }, base.length);
+  const ROOFS = [['#a8432f', '#8c3524'], ['#3c6e9e', '#2f5a84'], ['#4f7f5a', '#3f6849'], ['#9aa1a6', '#83898e'], ['#b8643b', '#9c522f'], ['#3d8c8a', '#2f7270'], ['#7a5a3a', '#634830'], ['#8a3a4a', '#72303d']];
+  ROOFS.forEach(([b, d], i) => ART[32 + i] = roof(b, d, i === 4 ? 'tile' : 'gi'));
+  ART[CHURCH] = roof('#9c4f36', '#7e3f2a', 'tile');
+  ART[SCHOOL_B] = roof('#3f7f4e', '#336a40', 'gi');
+  ART[CIVIC] = roof('#e9e4d6', '#d2ccbc', 'flat');
+  ART[MARKET] = roof('#2f7fd1', '#000', 'tarp');
+  ART[HOSPITAL] = roof('#eef0f0', '#d4d8d8', 'flat');
+  ART[ROOF] = roof('#8c9399', '#767d83', 'gi');
+  ART[INDUSTRIAL] = roof('#7d858c', '#697177', 'gi');
+}
+const WALLS = ['#e8dcc0', '#d9e2e6', '#efe0a8', '#e6cfcf', '#cfe0c8', '#f2efe6'];
+
+// sprites
+const SPR = {};
+function buildSprites() {
+  let c = cv(22, 26), g = c.getContext('2d');
+  g.fillStyle = '#5b3a22'; g.fillRect(9, 16, 4, 10); g.fillStyle = '#4a2f1b'; g.fillRect(9, 16, 1, 10);
+  const blob = (x, y, rad, col) => { g.fillStyle = col; g.beginPath(); g.arc(x, y, rad, 0, 7); g.fill(); };
+  blob(11, 10, 9, '#2f6b2a'); blob(7, 11, 6, '#2f6b2a'); blob(15, 11, 6, '#2f6b2a'); blob(10, 8, 6, '#3d8535'); blob(13, 7, 4, '#4f9c41'); blob(9, 6, 2, '#6cb555');
+  SPR[TREE] = pixelize(c);
+  c = cv(20, 30); g = c.getContext('2d');
+  for (let y = 8; y < 30; y++) { g.fillStyle = y % 3 ? '#8a6a46' : '#6f5435'; g.fillRect(9 + Math.round(Math.sin(y / 8) * 1.5), y, 2, 1); }
+  g.strokeStyle = '#3f8a37'; g.lineWidth = 2;
+  for (let a = 0; a < 7; a++) { const an = a / 7 * Math.PI * 2; g.beginPath(); g.moveTo(10, 8); g.quadraticCurveTo(10 + Math.cos(an) * 7, 8 + Math.sin(an) * 4 - 4, 10 + Math.cos(an) * 10, 8 + Math.sin(an) * 5 + 3); g.stroke(); }
+  g.fillStyle = '#6b4a2a'; g.fillRect(8, 8, 2, 2); g.fillRect(11, 9, 2, 2);
+  SPR[PALM] = pixelize(c);
+  c = cv(14, 16); g = c.getContext('2d'); g.fillStyle = '#6f8a3a'; g.fillRect(6, 8, 2, 8);
+  g.fillStyle = '#5aa443'; g.beginPath(); g.ellipse(4, 6, 4, 2, -.6, 0, 7); g.fill(); g.beginPath(); g.ellipse(10, 6, 4, 2, .6, 0, 7); g.fill(); g.beginPath(); g.ellipse(7, 3, 2, 4, 0, 0, 7); g.fill();
+  SPR[BANANA] = pixelize(c);
+  c = cv(12, 8); g = c.getContext('2d'); g.fillStyle = '#356f2c'; g.beginPath(); g.ellipse(6, 5, 6, 3.5, 0, 0, 7); g.fill(); g.fillStyle = '#4f9440'; g.fillRect(3, 2, 4, 2);
+  SPR[BUSH] = pixelize(c);
+  c = cv(18, 18); g = c.getContext('2d');
+  g.fillStyle = '#6b4a2a'; g.fillRect(3, 13, 1, 5); g.fillRect(14, 13, 1, 5);
+  g.fillStyle = '#c9a46a'; g.fillRect(3, 8, 12, 6); g.fillStyle = '#a7834f'; for (let x = 4; x < 15; x += 2) g.fillRect(x, 8, 1, 6);
+  g.fillStyle = '#3a2a1a'; g.fillRect(8, 10, 3, 4);
+  g.fillStyle = '#9b7a3e'; g.beginPath(); g.moveTo(0, 9); g.lineTo(9, 1); g.lineTo(18, 9); g.fill(); g.fillStyle = '#b8954f'; g.fillRect(4, 6, 10, 1);
+  SPR[HUT] = pixelize(c);
+  c = cv(6, 8); g = c.getContext('2d'); g.fillStyle = '#e8e6df'; g.fillRect(1, 2, 4, 6); g.fillStyle = '#bdbab2'; g.fillRect(1, 7, 4, 1); g.fillRect(2, 3, 2, 1);
+  SPR[TOMB] = c;
+  c = cv(5, 18); g = c.getContext('2d'); g.fillStyle = '#7d8187'; g.fillRect(2, 2, 1, 16); g.fillRect(0, 1, 4, 1); g.fillStyle = '#ffeebb'; g.fillRect(0, 2, 2, 1);
+  SPR[LAMP] = c;
+  c = cv(10, 7); g = c.getContext('2d'); g.fillStyle = '#7e7b74'; g.beginPath(); g.ellipse(5, 4, 5, 3, 0, 0, 7); g.fill(); g.fillStyle = '#9c9890'; g.fillRect(2, 2, 4, 1);
+  SPR[BOULDER] = pixelize(c);
+}
+function pixelize(c) { // hard alpha so arcs stay crisp pixel art
+  const g = c.getContext('2d'), d = g.getImageData(0, 0, c.width, c.height);
+  for (let i = 3; i < d.data.length; i += 4) d.data[i] = d.data[i] > 110 ? 255 : 0;
+  g.putImageData(d, 0, 0); return c;
+}
+function makePerson(o) {
+  const c = cv(36, 72), g = c.getContext('2d');
+  for (let d = 0; d < 4; d++) for (let f = 0; f < 3; f++) {
+    g.save(); g.translate(f * 12, d * 18);
+    const P = (x, y, w, h, col) => { g.fillStyle = col; g.fillRect(x, y, w, h); };
+    const lA = f === 0 ? 1 : 0, lB = f === 2 ? 1 : 0;
+    P(4, 14, 2, 3 - lA, o.skin); P(7, 14, 2, 3 - lB, o.skin); P(4, 17 - lA, 2, 1, '#333'); P(7, 17 - lB, 2, 1, '#333');
+    P(3, 12, 6, 3, o.pants);
+    if (o.dress) P(2, 11, 8, 4, o.pants);
+    P(2, 7, 8, 6, o.shirt); P(2, 12, 8, 1, 'rgba(0,0,0,.15)');
+    if (d === 0 || d === 3) { P(1, 8 + lA, 1, 4, o.skin); P(10, 8 + lB, 1, 4, o.skin); } else P(d === 1 ? 5 : 6, 8 + lA, 1, 4, o.skin);
+    P(3, 1, 6, 6, o.skin);
+    if (d === 0) { P(3, 0, 6, 2, o.hair); P(4, 4, 1, 1, '#222'); P(7, 4, 1, 1, '#222'); }
+    if (d === 3) P(3, 0, 6, 5, o.hair);
+    if (d === 1) { P(3, 0, 6, 2, o.hair); P(7, 1, 2, 4, o.hair); P(4, 4, 1, 1, '#222'); }
+    if (d === 2) { P(3, 0, 6, 2, o.hair); P(3, 1, 2, 4, o.hair); P(7, 4, 1, 1, '#222'); }
+    if (o.long) { P(2, 1, 1, 7, o.hair); P(9, 1, 1, 7, o.hair); if (d === 3) P(3, 5, 6, 3, o.hair); }
+    if (o.hat) { P(1, 0, 10, 2, '#d8b56a'); P(3, -1, 6, 2, '#c9a356'); }
+    g.restore();
+  }
+  return c;
+}
+
+// ---------- state ----------
+const C = document.getElementById('c'), X = C.getContext('2d');
+const O = document.getElementById('o'), OX = O.getContext('2d');
+const LC = cv(1, 1), LX = LC.getContext('2d');
+let Z = 3, VW = 0, VH = 0, DPR = 1;
+const keys = {};
+const player = { x: 0, y: 0, dir: 0, anim: 0, moving: false, bike: false, spr: null };
+let camX = 0, camY = 0, now = 0;
+const realStart = performance.now();
+let gameOffsetMs = 0; // N key skips
+const manilaEpoch = Date.now() + 8 * 3600e3;
+const gameDate = () => new Date(manilaEpoch + (performance.now() - realStart) * TIME_SCALE + gameOffsetMs);
+const gameHour = () => { const d = gameDate(); return d.getUTCHours() + d.getUTCMinutes() / 60 + d.getUTCSeconds() / 3600; };
+
+// ---------- weather ----------
+const WX = {
+  clear: { name: 'Clear', icon: '☀️', nicon: '🌙', cloud: .05, rain: 0, fog: 0, wind: .35, storm: 0 },
+  partly: { name: 'Partly cloudy', icon: '⛅', nicon: '☁️', cloud: .4, rain: 0, fog: 0, wind: .45, storm: 0 },
+  cloudy: { name: 'Overcast', icon: '☁️', cloud: .85, rain: 0, fog: 0, wind: .5, storm: 0 },
+  drizzle: { name: 'Light rain', icon: '🌦️', cloud: .85, rain: .25, fog: .05, wind: .45, storm: 0 },
+  rain: { name: 'Rain', icon: '🌧️', cloud: 1, rain: .65, fog: .1, wind: .7, storm: 0 },
+  storm: { name: 'Thunderstorm', icon: '⛈️', cloud: 1, rain: 1, fog: .1, wind: 1, storm: 1 },
+  fog: { name: 'Fog', icon: '🌫️', cloud: .5, rain: 0, fog: .75, wind: .1, storm: 0 },
+};
+const wx = { state: 'clear', until: 0, cloud: .05, rain: 0, fog: 0, wind: .35, storm: 0, wet: 0, flash: 0, nextBolt: 0 };
+function pickWeather(force) {
+  const d = gameDate(), h = d.getUTCHours(), wet = d.getUTCMonth() >= 5 && d.getUTCMonth() <= 10; // Jun–Nov habagat
+  const s = wx.state;
+  let w = wet ? { clear: 2, partly: 3, cloudy: 3, drizzle: 2, rain: 3, storm: 2, fog: 0 } : { clear: 5, partly: 4, cloudy: 2, drizzle: 1.2, rain: .6, storm: .25, fog: 0 };
+  if (h >= 3 && h <= 8) w.fog = wet ? .8 : 1.5;
+  if (h >= 13 && h <= 18) w.storm *= 2; // afternoon convection
+  if (s === 'storm') { w.rain += 4; w.cloudy += 2; }
+  if (s === 'rain') { w.drizzle += 3; w.storm += 1; }
+  if (s === 'clear') { w.rain *= .3; w.storm *= .2; }
+  if (force) w[s] = 0; else w[s] = (w[s] || 0) + 2;
+  let tot = 0; for (const k in w) tot += w[k];
+  let r = Math.random() * tot;
+  for (const k in w) { r -= w[k]; if (r <= 0) { wx.state = k; break; } }
+  wx.until = gameDate().getTime() + (30 + Math.random() * 120) * 60e3; // 30–150 game minutes
+}
+function updateWeather(dt) {
+  if (gameDate().getTime() > wx.until) pickWeather();
+  const tg = WX[wx.state], k = 1 - Math.exp(-dt / 25); // ~1 real minute to settle
+  for (const p of ['cloud', 'rain', 'fog', 'wind', 'storm']) wx[p] = lerp(wx[p], tg[p], k);
+  wx.wet = clamp(wx.wet + (wx.rain > .1 ? dt / 40 : -dt / 300), 0, 1);
+  wx.flash = Math.max(0, wx.flash - dt * 3);
+  if (wx.storm > .5 && now > wx.nextBolt) { wx.flash = 1; wx.nextBolt = now + 3 + Math.random() * 10; }
+}
+const drops = [];
+const clouds = Array.from({ length: 14 }, () => ({ x: Math.random() * 400 - 200, y: Math.random() * 300 - 150, r: 18 + Math.random() * 30 }));
+
+// ---------- daylight ----------
+const SKY = [[0, 12, 16, 46, .68], [4.6, 12, 16, 46, .66], [5.4, 70, 45, 90, .46], [6.0, 210, 120, 70, .22], [6.8, 255, 180, 100, .07], [8, 255, 230, 200, 0],
+  [16.3, 255, 230, 200, 0], [17.3, 255, 150, 60, .13], [18.0, 230, 90, 50, .3], [18.7, 70, 35, 90, .5], [19.5, 12, 16, 46, .64], [24, 12, 16, 46, .68]];
+function sky(h) {
+  for (let i = 0; i < SKY.length - 1; i++) if (h >= SKY[i][0] && h <= SKY[i + 1][0]) {
+    const a = SKY[i], b = SKY[i + 1], t = (h - a[0]) / (b[0] - a[0]);
+    return [lerp(a[1], b[1], t), lerp(a[2], b[2], t), lerp(a[3], b[3], t), lerp(a[4], b[4], t)];
+  }
+  return SKY[0].slice(1);
+}
+
+// ---------- NPCs, traffic, boats ----------
+const SHIRTS = ['#e63946', '#f4a261', '#2a9d8f', '#457b9d', '#f1faee', '#ffb703', '#8338ec', '#06d6a0', '#ef476f', '#118ab2', '#ffffff', '#3a5a40'];
+const SKINS = ['#c68c5a', '#b57a4b', '#d9a06b', '#a86f43'];
+const npcs = [], vehicles = [], boats = [];
+const GREET = h => h < 11 ? 'Magandang umaga!' : h < 13 ? 'Magandang tanghali!' : h < 18 ? 'Magandang hapon!' : 'Magandang gabi!';
+function npcLine(h) {
+  const r = Math.random();
+  if (wx.rain > .3) return r < .5 ? 'Ang lakas ng ulan!' : 'Ingat, madulas ang daan.';
+  if (wx.cloud > .7 && r < .4) return 'Mukhang uulan yata…';
+  if (h > 10 && h < 15 && wx.cloud < .3 && r < .4) return 'Ang init ngayon!';
+  if (r < .25) return 'Kumain ka na ba?';
+  if (r < .35) return 'Punta ka sa windmills!';
+  return GREET(h);
+}
+function spawnNPCs() {
+  const anchors = M.pois.filter(p => /school|marketplace|townhall|place_of_worship|restaurant|convenience|park|fuel|cafe|fast_food/.test(p.k));
+  for (let i = 0; i < 90; i++) {
+    const a = anchors[(Math.random() * anchors.length) | 0];
+    const [x, y] = freeSpot(a.x + (Math.random() - .5) * 20, a.y + (Math.random() - .5) * 20);
+    const fem = Math.random() < .5;
+    npcs.push({ x, y, hx: x, hy: y, dir: 0, anim: 0, t: 0, vx: 0, vy: 0, say: '', sayT: 0, cool: 0, ph: Math.random() * 3,
+      spr: makePerson({ shirt: SHIRTS[i % SHIRTS.length], pants: ['#2b2d42', '#5c4033', '#264653', '#6d597a'][i % 4], hair: '#1a1410', skin: SKINS[i % 4], long: fem, dress: fem && i % 3 === 0, hat: !fem && i % 7 === 0 }),
+      umb: ['#e63946', '#1d3557', '#ffb703', '#2a9d8f'][i % 4] });
+  }
+}
+let ROADS = [];
+function prepRoads() {
+  ROADS = M.roads.map(r => {
+    const p = []; for (let i = 0; i < r.p.length; i += 2) p.push([r.p[i], r.p[i + 1]]);
+    const cum = [0]; for (let i = 1; i < p.length; i++) cum.push(cum[i - 1] + Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]));
+    return { n: r.n, h: r.h, p, cum, len: cum[cum.length - 1] };
+  }).filter(r => r.len > 8);
+}
+function roadPoint(r, s) {
+  let i = 1; while (i < r.cum.length - 1 && r.cum[i] < s) i++;
+  const a = r.p[i - 1], b = r.p[i], t = clamp((s - r.cum[i - 1]) / ((r.cum[i] - r.cum[i - 1]) || 1), 0, 1);
+  return [lerp(a[0], b[0], t), lerp(a[1], b[1], t), Math.atan2(b[1] - a[1], b[0] - a[0])];
+}
+function spawnVehicle(near) {
+  const pool = ROADS.filter(r => r.h !== 'footway' && r.h !== 'path' && r.h !== 'track' && (!near || r.p.some(q => Math.abs(q[0] - player.x) < 120 && Math.abs(q[1] - player.y) < 120)));
+  if (!pool.length) return;
+  const r = pool[(Math.random() * pool.length) | 0], major = r.h === 'primary' || r.h === 'secondary';
+  const kind = major ? (Math.random() < .55 ? 'jeep' : Math.random() < .5 ? 'trike' : 'car') : (Math.random() < .8 ? 'trike' : 'car');
+  vehicles.push({ r, s: Math.random() * r.len, d: Math.random() < .5 ? 1 : -1, kind, sp: kind === 'jeep' ? 7 : kind === 'trike' ? 6 : 9,
+    col: kind === 'jeep' ? ['#c9ccd1', '#e63946', '#ffb703', '#2a9d8f', '#f1faee'][(Math.random() * 5) | 0] : ['#1d3557', '#e63946', '#2a9d8f', '#f4a261', '#ffffff', '#222'][(Math.random() * 6) | 0] });
+}
+function updateVehicles(dt) {
+  for (const v of vehicles) {
+    v.s += v.d * v.sp * dt;
+    if (v.s < 0 || v.s > v.r.len) {
+      const end = v.s < 0 ? v.r.p[0] : v.r.p[v.r.p.length - 1];
+      const next = ROADS.filter(r => r !== v.r && r.h === v.r.h || r !== v.r && (r.h === 'primary') === (v.r.h === 'primary'))
+        .map(r => [r, Math.hypot(r.p[0][0] - end[0], r.p[0][1] - end[1]), Math.hypot(r.p[r.p.length - 1][0] - end[0], r.p[r.p.length - 1][1] - end[1])])
+        .filter(([, a, b]) => Math.min(a, b) < 3);
+      if (next.length) { const [r, a, b] = next[(Math.random() * next.length) | 0]; v.r = r; if (a < b) { v.s = 0; v.d = 1; } else { v.s = r.len; v.d = -1; } }
+      else { v.d *= -1; v.s = clamp(v.s, 0, v.r.len); }
+    }
+    const [x, y, a] = roadPoint(v.r, v.s);
+    // keep to the right-hand lane (PH drives on the right)
+    const ang = v.d > 0 ? a : a + Math.PI;
+    v.x = x + Math.cos(ang + Math.PI / 2) * .7; v.y = y + Math.sin(ang + Math.PI / 2) * .7; v.a = ang;
+  }
+  // recycle far vehicles to keep the neighbourhood busy
+  for (let i = vehicles.length - 1; i >= 0; i--) if (Math.hypot(vehicles[i].x - player.x, vehicles[i].y - player.y) > 220) { vehicles.splice(i, 1); spawnVehicle(true); }
+}
+function spawnBoats() {
+  for (const p of M.pens) for (let k = 0; k < 1; k++) boats.push({ x: p[0] + Math.random() * p[2], y: p[1] - 3 - Math.random() * 6, a: Math.random() * 6.28, t: 0 });
+}
+function updateBoats(dt) {
+  for (const b of boats) {
+    b.t -= dt; if (b.t < 0) { b.a += (Math.random() - .5) * 1.5; b.t = 3 + Math.random() * 6; }
+    const nx = b.x + Math.cos(b.a) * dt * 1.2, ny = b.y + Math.sin(b.a) * dt * 1.2;
+    if (tile(nx | 0, ny | 0) === LAKE && tile((nx + 2) | 0, ny | 0) === LAKE && tile((nx - 2) | 0, ny | 0) === LAKE) { b.x = nx; b.y = ny; } else b.a += Math.PI;
+  }
+}
+function updateNPCs(dt, h) {
+  for (const n of npcs) {
+    if (Math.abs(n.x - player.x) > 90 || Math.abs(n.y - player.y) > 70) continue;
+    n.t -= dt;
+    if (n.t < 0) {
+      if (Math.random() < .4) { n.vx = n.vy = 0; } else {
+        const d = (Math.random() * 4) | 0; n.dir = d;
+        n.vx = d === 1 ? -1 : d === 2 ? 1 : 0; n.vy = d === 0 ? 1 : d === 3 ? -1 : 0;
+        if (Math.hypot(n.x - n.hx, n.y - n.hy) > 14) { n.vx = Math.sign(n.hx - n.x); n.vy = 0; n.dir = n.vx < 0 ? 1 : 2; }
+      }
+      n.t = .8 + Math.random() * 2.5;
+    }
+    const sp = 1.6 * dt;
+    if (n.vx || n.vy) {
+      const nx = n.x + n.vx * sp, ny = n.y + n.vy * sp;
+      if (!hits(nx, ny)) { n.x = nx; n.y = ny; n.anim += dt * 6; } else n.t = 0;
+    }
+    n.cool -= dt; n.sayT -= dt;
+    if (n.cool < 0 && Math.hypot(n.x - player.x, n.y - player.y) < 2.2) { n.say = npcLine(h); n.sayT = 3; n.cool = 25; n.dir = player.x < n.x - .5 ? 1 : player.x > n.x + .5 ? 2 : player.y < n.y ? 3 : 0; n.vx = n.vy = 0; n.t = 2.5; }
+  }
+}
+
+// ---------- rendering ----------
+function resize() {
+  DPR = window.devicePixelRatio || 1;
+  Z = Math.max(2, Math.round(Math.min(innerWidth / 520, innerHeight / 330)));
+  VW = Math.ceil(innerWidth / Z); VH = Math.ceil(innerHeight / Z);
+  C.width = VW; C.height = VH; LC.width = VW; LC.height = VH;
+  O.width = innerWidth * DPR; O.height = innerHeight * DPR;
+  X.imageSmoothingEnabled = false;
+}
+const lights = [], blocks = [];
+function drawTiles(night) {
+  blocks.length = 0;
+  const tx0 = Math.floor(camX / TS), ty0 = Math.floor(camY / TS), tx1 = tx0 + Math.ceil(VW / TS) + 1, ty1 = ty0 + Math.ceil(VH / TS) + 1;
+  const wf = Math.floor(now * 1.6);
+  for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
+    const t = tile(tx, ty), sx = tx * TS - camX, sy = ty * TS - camY, h = hash(tx, ty);
+    const art = ART[t] || ART[GRASS];
+    const v = isWater(t) || t === POOL ? (wf + (h * 4 | 0)) & 3 : (h * 4) | 0;
+    if (isBld(t)) { X.drawImage(ART[PAVED], v * 16, 0, 16, 16, sx, sy, 16, 16); blocks.push([tx, ty, t, sx, sy]); continue; } // raised later, y-sorted
+    X.drawImage(art, v * 16, 0, 16, 16, sx, sy, 16, 16);
+    if (t === PADDY) {
+      X.fillStyle = '#a5885a';
+      if (tx % 14 === 0) X.fillRect(sx + 6, sy, 4, 16);
+      if (ty % 10 === 0) X.fillRect(sx, sy + 6, 16, 4);
+    }
+    if (t === HILL || t === GRASS || t === PADDY) { // relief shading from SRTM elevation
+      const s = (elevAt(tx - 3, ty - 3) - elevAt(tx + 3, ty + 3)) * .03;
+      if (Math.abs(s) > .02) { X.fillStyle = s > 0 ? `rgba(255,250,210,${Math.min(.18, s)})` : `rgba(10,30,20,${Math.min(.25, -s)})`; X.fillRect(sx, sy, 16, 16); }
+    }
+    // edges
+    const n = tile(tx, ty - 1), s = tile(tx, ty + 1), w = tile(tx - 1, ty), e = tile(tx + 1, ty);
+    if (!isWater(t) && t !== BRIDGE) {
+      X.fillStyle = '#cbb98a';
+      if (isWater(n)) X.fillRect(sx, sy, 16, 3); if (isWater(s)) X.fillRect(sx, sy + 13, 16, 3);
+      if (isWater(w)) X.fillRect(sx, sy, 3, 16); if (isWater(e)) X.fillRect(sx + 13, sy, 3, 16);
+    } else if (isWater(t)) {
+      X.fillStyle = `rgba(200,230,245,${.45 + .25 * Math.sin(now * 2 + tx + ty)})`;
+      if (!isWater(n) && n !== BRIDGE) X.fillRect(sx, sy, 16, 1); if (!isWater(s) && s !== BRIDGE) X.fillRect(sx, sy + 15, 16, 1);
+      if (!isWater(w) && w !== BRIDGE) X.fillRect(sx, sy, 1, 16); if (!isWater(e) && e !== BRIDGE) X.fillRect(sx + 15, sy, 1, 16);
+    }
+    if (t === BRIDGE) {
+      X.fillStyle = '#4a3622';
+      if (isWater(n)) X.fillRect(sx, sy, 16, 2); if (isWater(s)) X.fillRect(sx, sy + 14, 16, 2);
+      if (isWater(w)) X.fillRect(sx, sy, 2, 16); if (isWater(e)) X.fillRect(sx + 14, sy, 2, 16);
+    }
+    if (roadish(t) || t === PAVED || t === PATH) {
+      X.fillStyle = 'rgba(0,0,0,.18)';
+      if (!roadish(n) && n !== t) X.fillRect(sx, sy, 16, 1); if (!roadish(s) && s !== t) X.fillRect(sx, sy + 15, 16, 1);
+      if (!roadish(w) && w !== t) X.fillRect(sx, sy, 1, 16); if (!roadish(e) && e !== t) X.fillRect(sx + 15, sy, 1, 16);
+    }
+    if (t === PITCH && (tx + ty) % 6 === 0) { X.fillStyle = 'rgba(255,255,255,.7)'; X.fillRect(sx, sy + 7, 16, 1); }
+  }
+  // fish pens (bamboo poles and nets)
+  for (const p of M.pens) {
+    const x0 = p[0] * TS - camX, y0 = p[1] * TS - camY, w = p[2] * TS, h = p[3] * TS;
+    if (x0 > VW || y0 > VH || x0 + w < 0 || y0 + h < 0) continue;
+    X.strokeStyle = 'rgba(25,40,50,.45)'; X.lineWidth = 1; X.strokeRect(x0 + .5, y0 + 1.5, w, h);
+    X.strokeStyle = 'rgba(225,235,225,.55)'; X.strokeRect(x0 + .5, y0 + .5, w, h);
+    const pole = (x, y) => { X.fillStyle = '#5a4126'; X.fillRect(x - 1, y - 6, 2, 7); X.fillStyle = '#c9a46a'; X.fillRect(x - 1, y - 6, 2, 1); };
+    for (let k = 0; k <= p[2]; k++) { pole(x0 + k * TS, y0); pole(x0 + k * TS, y0 + h); }
+    for (let k = 1; k < p[3]; k++) { pole(x0, y0 + k * TS); pole(x0 + w, y0 + k * TS); }
+  }
+}
+// 3/4 view: each building tile is lifted by its height; the south-facing wall shows below the roof
+const BH = t => t === CHURCH ? 30 : t === CIVIC ? 26 : t === SCHOOL_B || t === HOSPITAL ? 22 : t === MARKET ? 11 : t === ROOF ? 14 : t === INDUSTRIAL ? 18 : ((t - 32) % 3 === 0 ? 22 : 12);
+function drawBlock(tx, ty, t, sx, sy, night) {
+  const hgt = BH(t), n = tile(tx, ty - 1), s = tile(tx, ty + 1), w = tile(tx - 1, ty), e = tile(tx + 1, ty), r = hash(tx, ty), top = sy - hgt;
+  X.fillStyle = 'rgba(0,0,0,.22)'; if (e !== t && !isBld(e)) X.fillRect(sx + 16, sy + 2, 4, 14); // cast shadow
+  X.drawImage(ART[t], ((r * 4) | 0) * 16, 0, 16, 16, sx, top, 16, 16);
+  if (n !== t) { X.fillStyle = 'rgba(255,255,255,.25)'; X.fillRect(sx, top, 16, 1); }
+  X.fillStyle = 'rgba(0,0,0,.28)'; if (w !== t) X.fillRect(sx, top, 1, 16); if (e !== t) X.fillRect(sx + 15, top, 1, 16);
+  if (s === t) return;
+  const wall = t === CHURCH ? '#c9b48f' : t === CIVIC ? '#f3f1ea' : t === SCHOOL_B ? '#efe6c4' : t === HOSPITAL ? '#f4f6f4' : t === MARKET || t === ROOF ? '#6a6a6a' : WALLS[(hash(tx >> 2, ty) * WALLS.length) | 0];
+  const wy = top + 16;
+  X.fillStyle = wall; X.fillRect(sx, wy, 16, hgt);
+  X.fillStyle = 'rgba(0,0,0,.35)'; X.fillRect(sx, wy, 16, 1);
+  X.fillStyle = 'rgba(0,0,0,.16)'; if (w !== t) X.fillRect(sx, wy, 1, hgt); if (e !== t) X.fillRect(sx + 15, wy, 2, hgt);
+  if (t === MARKET || t === ROOF) { X.fillStyle = '#3a3226'; X.fillRect(sx + 1, wy + 2, 14, hgt - 2); X.fillStyle = '#c9a45a'; X.fillRect(sx + 3, wy + hgt - 4, 10, 2); return; } // open sheds
+  const floors = Math.max(1, Math.round(hgt / 11));
+  for (let f = 0; f < floors; f++) {
+    const y = wy + 3 + f * 11;
+    if (f === floors - 1 && r < .3 && w === t) { X.fillStyle = t === CHURCH ? '#4a2e1c' : '#6b4a2a'; X.fillRect(sx + 6, sy + 16 - 8, 4, 8); continue; }
+    const lit = night > .25 && hash(ty * 7 + f, tx) < .5;
+    X.fillStyle = lit ? '#ffd36b' : '#2b3440'; X.fillRect(sx + 3, y, 3, 4); X.fillRect(sx + 10, y, 3, 4);
+    X.fillStyle = 'rgba(255,255,255,.5)'; X.fillRect(sx + 2, y + 4, 5, 1); X.fillRect(sx + 9, y + 4, 5, 1);
+    if (lit && lights.length < 140) lights.push([sx + 8, y + 2, 14, 255, 200, 110]);
+  }
+}
+function drawBuildingEdges(t, tx, ty, sx, sy, h, night) {
+  const n = tile(tx, ty - 1), s = tile(tx, ty + 1), w = tile(tx - 1, ty), e = tile(tx + 1, ty);
+  X.fillStyle = 'rgba(255,255,255,.22)'; if (n !== t) X.fillRect(sx, sy, 16, 1);
+  X.fillStyle = 'rgba(0,0,0,.25)'; if (w !== t) X.fillRect(sx, sy, 1, 16); if (e !== t) X.fillRect(sx + 15, sy, 1, 16);
+  if (!isBld(s)) { // front wall facing south
+    const wall = t === CHURCH ? '#b9a98a' : t === CIVIC ? '#f3f1ea' : t === SCHOOL_B ? '#efe6c4' : WALLS[(hash(tx >> 2, ty) * WALLS.length) | 0];
+    X.fillStyle = 'rgba(0,0,0,.35)'; X.fillRect(sx, sy + 8, 16, 1);
+    X.fillStyle = wall; X.fillRect(sx, sy + 9, 16, 7);
+    X.fillStyle = 'rgba(0,0,0,.15)'; X.fillRect(sx, sy + 15, 16, 1);
+    if (h < .22 && w === t) { X.fillStyle = t === CHURCH ? '#4a2e1c' : '#6b4a2a'; X.fillRect(sx + 6, sy + 10, 4, 6); }
+    else {
+      const lit = night > .25 && hash(ty, tx) < .55;
+      X.fillStyle = lit ? '#ffd36b' : '#2b3440';
+      X.fillRect(sx + 3, sy + 11, 3, 2); X.fillRect(sx + 10, sy + 11, 3, 2);
+      if (lit && lights.length < 120) lights.push([sx + 8, sy + 12, 14, 255, 200, 110]);
+    }
+  }
+}
+function drawTurbine(tb, sx, sy) {
+  const hub = 92, spin = now * (0.8 + wx.wind * 2.4) + tb[0];
+  X.fillStyle = 'rgba(0,0,0,.25)'; X.beginPath(); X.ellipse(sx + 14, sy + 2, 16, 3, 0, 0, 7); X.fill();
+  for (let y = 0; y < hub; y++) { const w = 4 - Math.floor(y / hub * 2.5); X.fillStyle = y % 23 === 0 ? '#c8ccd0' : '#eef1f3'; X.fillRect(sx - (w >> 1), sy - y, w, 1); X.fillStyle = '#b7bcc2'; X.fillRect(sx - (w >> 1), sy - y, 1, 1); }
+  X.fillStyle = '#dfe3e6'; X.fillRect(sx - 3, sy - hub - 3, 7, 5);
+  X.strokeStyle = '#f7f9fa'; X.lineWidth = 2;
+  for (let k = 0; k < 3; k++) {
+    const a = spin + k * 2.094;
+    X.beginPath(); X.moveTo(sx, sy - hub); X.lineTo(Math.round(sx + Math.cos(a) * 40), Math.round(sy - hub + Math.sin(a) * 40)); X.stroke();
+  }
+  X.fillStyle = '#c7ccd1'; X.fillRect(sx - 1, sy - hub - 1, 3, 3);
+  if (Math.floor(now * 1.2 + tb[1]) % 2 === 0) lights.push([sx, sy - hub - 2, 6, 255, 40, 40]); // aviation light
+}
+function drawPerson(e, sx, sy, umb) {
+  X.fillStyle = 'rgba(0,0,0,.25)'; X.beginPath(); X.ellipse(sx, sy, 5, 2, 0, 0, 7); X.fill();
+  const f = e.moving || e.vx || e.vy ? (Math.floor(e.anim) % 4 === 1 ? 0 : Math.floor(e.anim) % 4 === 3 ? 2 : 1) : 1;
+  X.drawImage(e.spr, f * 12, e.dir * 18, 12, 18, sx - 6, sy - 18, 12, 18);
+  if (umb) { X.fillStyle = umb; X.beginPath(); X.arc(sx, sy - 17, 9, Math.PI, 0); X.fill(); X.fillStyle = 'rgba(0,0,0,.2)'; X.fillRect(sx - 9, sy - 18, 18, 1); X.fillStyle = '#333'; X.fillRect(sx, sy - 17, 1, 8); }
+}
+function drawBike(sx, sy, dir) {
+  X.fillStyle = '#222';
+  if (dir === 1 || dir === 2) { X.beginPath(); X.arc(sx - 6, sy - 3, 3, 0, 7); X.arc(sx + 6, sy - 3, 3, 0, 7); X.fill(); X.fillStyle = '#d62828'; X.fillRect(sx - 6, sy - 5, 12, 1); X.fillRect(sx - 1, sy - 8, 1, 4); }
+  else { X.fillRect(sx - 1, sy - 12, 2, 12); X.fillStyle = '#d62828'; X.fillRect(sx - 4, sy - 9, 8, 1); }
+}
+function drawVehicle(v, sx, sy) {
+  X.save(); X.translate(sx, sy); X.rotate(v.a);
+  X.fillStyle = 'rgba(0,0,0,.25)'; X.fillRect(-10, -4, 22, 10);
+  if (v.kind === 'jeep') {
+    X.fillStyle = v.col; X.fillRect(-11, -5, 22, 10); X.fillStyle = '#e8e8e8'; X.fillRect(-8, -4, 14, 8);
+    X.fillStyle = '#d62828'; X.fillRect(-8, -1, 14, 1); X.fillStyle = '#1d3557'; X.fillRect(-8, 1, 14, 1);
+    X.fillStyle = '#9ad1ff'; X.fillRect(7, -4, 2, 8); X.fillStyle = '#ffd60a'; X.fillRect(9, -5, 2, 10);
+  } else if (v.kind === 'trike') {
+    X.fillStyle = '#222'; X.fillRect(-5, -4, 10, 2); X.fillStyle = v.col; X.fillRect(-5, -1, 9, 6); X.fillStyle = '#ddd'; X.fillRect(-4, 0, 6, 4);
+    X.fillStyle = '#444'; X.fillRect(4, -4, 2, 2);
+  } else {
+    X.fillStyle = v.col; X.fillRect(-8, -4, 16, 8); X.fillStyle = '#9ad1ff'; X.fillRect(2, -3, 3, 6); X.fillRect(-6, -3, 2, 6);
+  }
+  X.restore();
+}
+function drawBoat(b, sx, sy) {
+  X.save(); X.translate(sx, sy); X.rotate(b.a);
+  X.fillStyle = 'rgba(255,255,255,.35)'; X.fillRect(-10, -1, 3, 3);
+  X.fillStyle = '#6b4a2a'; X.fillRect(-7, -6, 14, 1); X.fillRect(-7, 6, 14, 1); X.fillRect(-2, -6, 1, 13); X.fillRect(3, -6, 1, 13);
+  X.fillStyle = '#e9e4d6'; X.fillRect(-8, -2, 16, 4); X.fillStyle = '#2a9d8f'; X.fillRect(-8, 1, 16, 1);
+  X.fillStyle = '#c68c5a'; X.fillRect(-1, -1, 2, 2);
+  X.restore();
+}
+function drawLandmark(p, sx, sy, night) {
+  if (p.n === 'Saint Mary Magdalene Parish Church') {
+    X.fillStyle = '#a8977a'; X.fillRect(sx - 7, sy - 34, 14, 34); X.fillStyle = '#8f7f64'; X.fillRect(sx - 7, sy - 34, 2, 34);
+    X.fillStyle = '#7e3f2a'; X.fillRect(sx - 8, sy - 37, 16, 4);
+    X.fillStyle = '#3a2a1a'; X.fillRect(sx - 3, sy - 30, 6, 7); X.fillRect(sx - 2, sy - 18, 4, 6);
+    X.fillStyle = '#c9a227'; X.fillRect(sx - 1, sy - 29, 2, 3);
+    X.fillStyle = '#f1e6c8'; X.fillRect(sx, sy - 45, 1, 8); X.fillRect(sx - 2, sy - 43, 5, 1);
+    if (night > .25) lights.push([sx, sy - 25, 34, 255, 210, 140]);
+  } else if (p.n === 'Pililia Municipal Hall') {
+    X.fillStyle = '#9aa0a6'; X.fillRect(sx, sy - 34, 1, 34);
+    X.fillStyle = '#0038a8'; X.fillRect(sx + 1, sy - 34, 10, 3); X.fillStyle = '#ce1126'; X.fillRect(sx + 1, sy - 31, 10, 3);
+    X.fillStyle = '#fff'; X.beginPath(); X.moveTo(sx + 1, sy - 34); X.lineTo(sx + 5, sy - 31); X.lineTo(sx + 1, sy - 28); X.fill();
+    X.fillStyle = '#fcd116'; X.fillRect(sx + 2, sy - 32, 1, 1);
+  } else if (p.n === 'Pililla Parola') {
+    for (let y = 0; y < 36; y++) { X.fillStyle = Math.floor(y / 6) % 2 ? '#d62828' : '#f4f4f4'; X.fillRect(sx - 3 + (y > 20 ? 0 : 0), sy - y, 6, 1); }
+    X.fillStyle = '#333'; X.fillRect(sx - 4, sy - 42, 8, 6); X.fillStyle = night > .2 ? '#fff3b0' : '#9ad1ff'; X.fillRect(sx - 2, sy - 41, 4, 4);
+    X.fillStyle = '#d62828'; X.fillRect(sx - 3, sy - 44, 6, 2);
+    if (night > .2) lights.push([sx, sy - 39, 60 + 20 * Math.sin(now * 3), 255, 240, 170]);
+  } else if (p.k === 'viewpoint') {
+    X.fillStyle = '#6b4a2a'; X.fillRect(sx - 6, sy - 4, 12, 2); X.fillRect(sx - 5, sy - 2, 1, 2); X.fillRect(sx + 4, sy - 2, 1, 2);
+    X.fillRect(sx + 8, sy - 14, 1, 14); X.fillStyle = '#2d6a4f'; X.fillRect(sx + 3, sy - 16, 11, 5);
+  }
+}
+const LANDMARK_N = new Set(['Saint Mary Magdalene Parish Church', 'Pililia Municipal Hall', 'Pililla Parola', 'Overlooking Laguna De Bay', 'Pililla Windfarm']);
+
+function render() {
+  const h = gameHour(), [sr, sg, sb, sa0] = sky(h);
+  const dayness = 1 - clamp(sa0 / .5, 0, 1);
+  let dark = clamp(sa0 + wx.cloud * .14 * dayness + wx.storm * .1 + wx.fog * .05, 0, .78);
+  const night = sa0;
+  lights.length = 0;
+  camX = Math.round(clamp(player.x * TS - VW / 2, 0, W * TS - VW)); camY = Math.round(clamp(player.y * TS - VH / 2, 0, H * TS - VH));
+  drawTiles(night);
+  // y-sorted entities
+  const ents = [];
+  const tx0 = Math.floor(camX / TS) - 2, ty0 = Math.floor(camY / TS) - 1, tx1 = tx0 + Math.ceil(VW / TS) + 4, ty1 = ty0 + Math.ceil(VH / TS) + 4;
+  for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
+    const d = decor(tx, ty); if (!d) continue;
+    ents.push([ty * TS + 14, 0, d, tx * TS - camX + 8, ty * TS - camY + 14]);
+  }
+  for (const [tx, ty, t, sx, sy] of blocks) ents.push([(ty + 1) * TS - .5, 7, t, sx, sy, tx, ty]);
+  for (const tb of M.turbines) { const sx = tb[0] * TS - camX, sy = tb[1] * TS - camY; if (sx > -60 && sx < VW + 60 && sy > -10 && sy < VH + 140) ents.push([tb[1] * TS, 1, tb, sx, sy]); }
+  for (const p of M.pois) if (LANDMARK_N.has(p.n) || p.k === 'viewpoint') { const sx = Math.round(p.x * TS - camX), sy = Math.round(p.y * TS - camY); if (sx > -30 && sx < VW + 30 && sy > -10 && sy < VH + 60) ents.push([p.y * TS + 40, 2, p, sx, sy]); }
+  const raining = wx.rain > .3;
+  if (h > 5 && h < 21.5) for (const n of npcs) { const sx = Math.round(n.x * TS - camX), sy = Math.round(n.y * TS - camY); if (sx > -20 && sx < VW + 20 && sy > -10 && sy < VH + 30) ents.push([n.y * TS, 3, n, sx, sy]); }
+  for (const v of vehicles) { const sx = Math.round(v.x * TS - camX), sy = Math.round(v.y * TS - camY); if (sx > -30 && sx < VW + 30 && sy > -30 && sy < VH + 30) ents.push([v.y * TS, 4, v, sx, sy]); }
+  for (const b of boats) { const sx = Math.round(b.x * TS - camX), sy = Math.round(b.y * TS - camY); if (sx > -30 && sx < VW + 30 && sy > -30 && sy < VH + 30) ents.push([b.y * TS - 40, 5, b, sx, sy]); }
+  ents.push([player.y * TS, 6, player, Math.round(player.x * TS - camX), Math.round(player.y * TS - camY)]);
+  ents.sort((a, b) => a[0] - b[0]);
+  for (const [, k, o, sx, sy, tx, ty] of ents) {
+    if (k === 7) drawBlock(tx, ty, o, sx, sy, night);
+    else if (k === 0) {
+      const s = SPR[o];
+      if (o === TREE || o === PALM || o === HUT) { X.fillStyle = 'rgba(0,0,0,.22)'; X.beginPath(); X.ellipse(sx, sy, o === PALM ? 5 : 8, 3, 0, 0, 7); X.fill(); }
+      X.drawImage(s, sx - (s.width >> 1), sy - s.height + 2);
+      if (o === LAMP && night > .25) lights.push([sx - 1, sy - s.height + 3, 34, 255, 214, 150]);
+    } else if (k === 1) drawTurbine(o, sx, sy);
+    else if (k === 2) drawLandmark(o, sx, sy, night);
+    else if (k === 3) drawPerson(o, sx, sy, raining ? o.umb : null);
+    else if (k === 4) { drawVehicle(o, sx, sy); if (night > .25) lights.push([sx + Math.cos(o.a) * 16, sy + Math.sin(o.a) * 16, 26, 255, 245, 200]); }
+    else if (k === 5) drawBoat(o, sx, sy);
+    else { if (o.bike) drawBike(sx, sy, o.dir); drawPerson(o, sx, sy - (o.bike ? 3 : 0), raining && !o.bike ? '#f2c12e' : null); if (night > .3) lights.push([sx, sy - 8, 26, 255, 230, 190]); }
+  }
+  // wet ground sheen
+  if (wx.wet > .02) { X.fillStyle = `rgba(20,40,70,${wx.wet * .14})`; X.fillRect(0, 0, VW, VH); }
+  // cloud shadows drifting with the wind
+  if (wx.cloud > .1 && dayness > .1) {
+    X.fillStyle = `rgba(10,20,30,${.16 * wx.cloud * dayness})`;
+    for (const c of clouds) {
+      const sx = (c.wx - camX / TS) * TS, sy = (c.wy - camY / TS) * TS;
+      X.beginPath(); X.ellipse(sx, sy, c.r * TS / 4, c.r * TS / 6, 0, 0, 7); X.fill();
+    }
+  }
+  // rain
+  if (wx.rain > .02) {
+    X.strokeStyle = 'rgba(190,210,235,.55)'; X.lineWidth = 1; X.beginPath();
+    const slant = 2 + wx.wind * 5;
+    for (const d of drops) { X.moveTo(d.x, d.y); X.lineTo(d.x - slant, d.y + d.l); }
+    X.stroke();
+    X.fillStyle = 'rgba(210,230,250,.5)';
+    for (const d of drops) if (d.sp > 0) X.fillRect(d.sx - 1, d.sy, 3, 1);
+  }
+  if (wx.fog > .02) { X.fillStyle = `rgba(220,226,230,${wx.fog * .55})`; X.fillRect(0, 0, VW, VH); }
+  // light & darkness
+  if (dark > .01) {
+    LX.globalCompositeOperation = 'source-over'; LX.clearRect(0, 0, VW, VH);
+    const grey = wx.cloud * .5 * dayness;
+    LX.fillStyle = `rgba(${lerp(sr, 60, grey) | 0},${lerp(sg, 66, grey) | 0},${lerp(sb, 80, grey) | 0},${dark})`; LX.fillRect(0, 0, VW, VH);
+    if (night > .15) {
+      LX.globalCompositeOperation = 'destination-out';
+      for (const [x, y, r] of lights) { const gr = LX.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, 'rgba(0,0,0,.95)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); LX.fillStyle = gr; LX.fillRect(x - r, y - r, r * 2, r * 2); }
+    }
+    X.drawImage(LC, 0, 0);
+    if (night > .15) {
+      X.globalCompositeOperation = 'lighter';
+      for (const [x, y, r, cr, cg, cb] of lights) { const gr = X.createRadialGradient(x, y, 0, x, y, r * .6); gr.addColorStop(0, `rgba(${cr},${cg},${cb},${.35 * night})`); gr.addColorStop(1, 'rgba(0,0,0,0)'); X.fillStyle = gr; X.fillRect(x - r, y - r, r * 2, r * 2); }
+      X.globalCompositeOperation = 'source-over';
+    }
+  }
+  if (wx.flash > 0) { X.fillStyle = `rgba(235,240,255,${wx.flash * .75})`; X.fillRect(0, 0, VW, VH); }
+  renderOverlay(h);
+}
+let toast = { text: '', t: 0 };
+function renderOverlay(h) {
+  OX.setTransform(DPR, 0, 0, DPR, 0, 0); OX.clearRect(0, 0, innerWidth, innerHeight);
+  OX.textAlign = 'center'; OX.textBaseline = 'bottom';
+  const lbl = (text, x, y, col, size = 12) => {
+    OX.font = `bold ${size}px ui-monospace,Menlo,monospace`;
+    const w = OX.measureText(text).width + 10;
+    OX.fillStyle = 'rgba(16,18,26,.8)'; OX.fillRect(x - w / 2, y - size - 7, w, size + 7);
+    OX.fillStyle = col; OX.fillText(text, x, y - 3);
+  };
+  const near = M.pois.map(p => [p, Math.hypot(p.x - player.x, p.y - player.y)]).filter(a => a[1] < 14).sort((a, b) => a[1] - b[1]).slice(0, 7);
+  for (const [p] of near) lbl(p.n, (p.x * TS - camX) * Z, (p.y * TS - camY - 22) * Z, p.d ? '#ffd36b' : '#f4efe1', p.d ? 13 : 11);
+  for (const n of npcs) if (n.sayT > 0) lbl(n.say, (n.x * TS - camX) * Z, (n.y * TS - camY - 22) * Z, '#ffffff', 12);
+  if (toast.t > 0) {
+    OX.globalAlpha = clamp(toast.t, 0, 1);
+    OX.font = 'bold 26px ui-monospace,Menlo,monospace'; OX.lineWidth = 6; OX.strokeStyle = 'rgba(0,0,0,.75)';
+    OX.strokeText(toast.text, innerWidth / 2, innerHeight * .3); OX.fillStyle = '#ffd36b'; OX.fillText(toast.text, innerWidth / 2, innerHeight * .3);
+    OX.globalAlpha = 1;
+  }
+}
+
+// ---------- HUD ----------
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MONS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function inTown(x, y) {
+  const p = M.town; let ins = false;
+  for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) if ((p[i + 1] > y) !== (p[j + 1] > y) && x < (p[j] - p[i]) * (y - p[i + 1]) / (p[j + 1] - p[i + 1]) + p[i]) ins = !ins;
+  return ins;
+}
+function nearestRoad(x, y) {
+  let best = null, bd = 4;
+  for (const r of ROADS) for (let i = 1; i < r.p.length; i++) {
+    const [ax, ay] = r.p[i - 1], [bx, by] = r.p[i];
+    if (Math.min(ax, bx) - 5 > x || Math.max(ax, bx) + 5 < x || Math.min(ay, by) - 5 > y || Math.max(ay, by) + 5 < y) continue;
+    const dx = bx - ax, dy = by - ay, t = clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+    const d = Math.hypot(ax + dx * t - x, ay + dy * t - y);
+    if (d < bd) { bd = d; best = r.n; }
+  }
+  return best;
+}
+let lastBrgy = '', cardP = null, cardT = 0;
+function placeName(x, y) {
+  if (tile(x | 0, y | 0) === LAKE) return 'Laguna de Bay';
+  if (!inTown(x, y)) return y > (LA1 - 14.405) * KY ? 'Jala-Jala (outside Pililla)' : 'Tanay (outside Pililla)';
+  let b = null, bd = 1e9; for (const p of M.brgy) { const d = Math.hypot(p.x - x, p.y - y); if (d < bd) { bd = d; b = p; } }
+  return 'Brgy. ' + b.n;
+}
+function updateHUD() {
+  const d = gameDate(), h = gameHour(), wxs = WX[wx.state];
+  const hh = d.getUTCHours(), mm = String(d.getUTCMinutes()).padStart(2, '0');
+  const night = h < 5.5 || h > 18.6;
+  const temp = Math.round(27 + 4 * Math.cos((h - 14) / 24 * 2 * Math.PI) - wx.rain * 3 - wx.cloud - (d.getUTCMonth() === 11 || d.getUTCMonth() < 2 ? 1.5 : 0));
+  document.getElementById('clock').innerHTML = `<b>${(hh % 12) || 12}:${mm} ${hh < 12 ? 'AM' : 'PM'}</b><br>${DAYS[d.getUTCDay()]}, ${MONS[d.getUTCMonth()]} ${d.getUTCDate()} · 4× speed<br>${night && wxs.nicon ? wxs.nicon : wxs.icon} ${wxs.name} · ${temp}°C${mode === 'side' && wx.wet > .45 ? ' · slippery' : ''}<br>🍃 Suman ${COLLECTED.size} · 📮 Stamps ${STAMPED.size}/${M.pois.filter(p => p.d).length}`;
+  const x = player.x, y = player.y, place = placeName(x, y);
+  let sitio = null, sd = 70; for (const s of M.sitios) { const dd = Math.hypot(s.x - x, s.y - y); if (dd < sd) { sd = dd; sitio = s.n; } }
+  const road = mode === 'side' ? (Side.name || nearestRoad(x, y)) : nearestRoad(x, y);
+  const lat = (LA1 - y / KY).toFixed(5), lon = (LO0 + x / KX).toFixed(5);
+  document.getElementById('loc').innerHTML = `<b>${place}</b>${sitio && place.startsWith('Brgy') ? `<br>Sitio ${sitio}` : ''}${road ? `<br>${road}` : ''}<br><span style="opacity:.7">${lat}, ${lon} · ${Math.round(elevAt(x | 0, y | 0))} m</span>`;
+  if (place !== lastBrgy) { if (lastBrgy) toast = { text: place.startsWith('Brgy') ? place.replace('Brgy.', 'Barangay') : place, t: 3.5 }; lastBrgy = place; }
+  // landmark info card
+  const near = M.pois.filter(p => p.d && Math.hypot(p.x - x, p.y - y) < 12).sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))[0];
+  if (near && !STAMPED.has(near.n)) { STAMPED.add(near.n); saveProgress(); toast = { text: '📮 Stamp: ' + near.n, t: 3 }; }
+  if (near && near !== cardP) { cardP = near; const el = document.getElementById('card'); el.innerHTML = `<b>${near.n}</b><br>${near.d}`; el.style.display = 'block'; cardT = 9; }
+  if (!near && cardT <= 0) { cardP = null; document.getElementById('card').style.display = 'none'; }
+}
+
+// ---------- minimap & full map ----------
+const MS = 3; let MINI;
+const MCOL = { 1: [92, 158, 69], 2: [134, 180, 82], 3: [74, 130, 58], 5: [61, 111, 163], 6: [71, 131, 181], 8: [60, 62, 66], 9: [196, 190, 176], 10: [176, 138, 90], 11: [200, 192, 174], 13: [120, 160, 110], 14: [70, 170, 70], 15: [184, 110, 69], 16: [60, 192, 216], 17: [205, 185, 133], 18: [141, 138, 131], 20: [138, 106, 68] };
+function buildMini() {
+  const w = Math.floor(W / MS), h = Math.floor(H / MS); MINI = cv(w, h);
+  const g = MINI.getContext('2d'), d = g.createImageData(w, h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    // prefer roads/buildings inside the 3x3 cell so thin streets stay visible
+    let t = G[(y * MS + 1) * W + x * MS + 1];
+    for (let k = 0; k < 9 && !(t >= 32 || roadish(t)); k++) { const u = G[(y * MS + (k / 3 | 0)) * W + x * MS + k % 3]; if (u >= 32 || u === ROAD_MAJOR) t = u; }
+    const c = t >= 32 ? (t === CHURCH ? [170, 80, 55] : t === CIVIC ? [240, 240, 230] : [200, 96, 70]) : (MCOL[t] || [92, 158, 69]), i = (y * w + x) * 4;
+    d.data[i] = c[0]; d.data[i + 1] = c[1]; d.data[i + 2] = c[2]; d.data[i + 3] = 255;
+  }
+  g.putImageData(d, 0, 0);
+}
+const mini = document.getElementById('mini'), MX = mini.getContext('2d');
+function drawMini() {
+  MX.imageSmoothingEnabled = false;
+  MX.fillStyle = '#21456e'; MX.fillRect(0, 0, 150, 150);
+  const sc = 1.0; // 1 minimap px = 3 tiles
+  MX.drawImage(MINI, player.x / MS - 75 / sc, player.y / MS - 75 / sc, 150 / sc, 150 / sc, 0, 0, 150, 150);
+  MX.fillStyle = '#fff'; for (const t of M.turbines) { const x = 75 + (t[0] - player.x) / MS, y = 75 + (t[1] - player.y) / MS; MX.fillRect(x - 1, y - 1, 2, 2); }
+  MX.fillStyle = '#ff3b30'; MX.fillRect(73, 73, 5, 5); MX.strokeStyle = '#fff'; MX.strokeRect(72.5, 72.5, 6, 6);
+}
+const mapv = document.getElementById('mapv'), mapc = document.getElementById('mapc'), MPX = mapc.getContext('2d');
+let mapFit = { s: 1, ox: 0, oy: 0 };
+function openMap(show) {
+  mapv.style.display = show ? 'block' : 'none';
+  if (!show) return;
+  const cw = innerWidth - 272, ch = innerHeight;
+  mapc.width = cw * DPR; mapc.height = ch * DPR; mapc.style.width = cw + 'px'; mapc.style.height = ch + 'px';
+  drawBigMap(); document.getElementById('q').value = ''; buildList('');
+}
+function drawBigMap() {
+  const cw = mapc.width / DPR, ch = mapc.height / DPR;
+  // crop to the town's extent so it fills the screen
+  const tx = M.town.filter((_, i) => i % 2 === 0), ty = M.town.filter((_, i) => i % 2 === 1);
+  const x0 = Math.min(...tx) - 60, x1 = Math.max(...tx) + 60, y0 = Math.min(...ty) - 60, y1 = Math.max(...ty) + 60;
+  const s = Math.min(cw / (x1 - x0), ch / (y1 - y0)); mapFit = { s, ox: (cw - (x1 - x0) * s) / 2 - x0 * s, oy: (ch - (y1 - y0) * s) / 2 - y0 * s };
+  const g = MPX; g.setTransform(DPR, 0, 0, DPR, 0, 0); g.imageSmoothingEnabled = false;
+  g.fillStyle = '#21456e'; g.fillRect(0, 0, cw, ch);
+  g.drawImage(MINI, mapFit.ox, mapFit.oy, MINI.width * MS * s, MINI.height * MS * s);
+  const P = (x, y) => [mapFit.ox + x * s, mapFit.oy + y * s];
+  g.strokeStyle = 'rgba(255,255,255,.8)'; g.setLineDash([5, 4]); g.lineWidth = 1.5; g.beginPath();
+  for (let i = 0; i < M.town.length; i += 2) { const [a, b] = P(M.town[i], M.town[i + 1]); i ? g.lineTo(a, b) : g.moveTo(a, b); }
+  g.closePath(); g.stroke(); g.setLineDash([]);
+  g.fillStyle = '#fff'; for (const t of M.turbines) { const [a, b] = P(t[0], t[1]); g.fillRect(a - 1.5, b - 1.5, 3, 3); }
+  g.font = 'bold 12px ui-monospace,Menlo,monospace'; g.textAlign = 'center';
+  for (const b of M.brgy) { const [a, c] = P(b.x, b.y); g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.8)'; g.strokeText(b.n.toUpperCase(), a, c); g.fillStyle = '#fff'; g.fillText(b.n.toUpperCase(), a, c); }
+  g.font = '11px ui-monospace,Menlo,monospace';
+  const used = M.brgy.map(b => { const [a, c] = P(b.x, b.y), w = g.measureText(b.n).width + 16; return [a - w / 2, c - 14, w, 16]; });
+  for (const p of M.pois) if (p.d) {
+    const [a, c] = P(p.x, p.y); g.fillStyle = '#ffd36b'; g.fillRect(a - 3, c - 3, 6, 6); g.strokeStyle = '#000'; g.lineWidth = 1; g.strokeRect(a - 3, c - 3, 6, 6);
+    const w = g.measureText(p.n).width + 6, r = [a - w / 2, c - 18, w, 14];
+    if (used.some(u => r[0] < u[0] + u[2] && u[0] < r[0] + r[2] && r[1] < u[1] + u[3] && u[1] < r[1] + r[3])) continue; // skip overlapping labels
+    used.push(r); g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.8)'; g.strokeText(p.n, a, c - 6); g.fillStyle = '#ffd36b'; g.fillText(p.n, a, c - 6);
+  }
+  { const [a, c] = P(M.lakeLabel[0], M.lakeLabel[1]); g.font = 'italic bold 16px ui-monospace,Menlo,monospace'; g.fillStyle = 'rgba(200,225,255,.85)'; g.fillText('Laguna de Bay', a, c); }
+  const [a, c] = P(player.x, player.y); g.fillStyle = '#ff3b30'; g.beginPath(); g.arc(a, c, 5, 0, 7); g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 2; g.stroke();
+}
+function buildList(q) {
+  const L = document.getElementById('list'); L.innerHTML = '';
+  const add = (label, x, y) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => travel(x, y); L.appendChild(b); };
+  const head = t => { const d = document.createElement('div'); d.className = 'h'; d.textContent = t; L.appendChild(d); };
+  q = q.toLowerCase();
+  const br = M.brgy.filter(b => b.n.toLowerCase().includes(q)).sort((a, b) => a.n.localeCompare(b.n));
+  if (br.length) { head('Barangays'); br.forEach(b => add('Brgy. ' + b.n, b.x, b.y)); }
+  const lm = M.pois.filter(p => p.d && p.n.toLowerCase().includes(q));
+  if (lm.length) { head('Landmarks'); lm.forEach(p => add('★ ' + p.n, p.x, p.y + 2)); }
+  const ot = M.pois.filter(p => !p.d && p.n.toLowerCase().includes(q)).sort((a, b) => a.n.localeCompare(b.n));
+  if (ot.length) { head('Places'); ot.forEach(p => add(p.n, p.x, p.y + 2)); }
+}
+function travel(x, y) {
+  if (mode === 'side' || swing) { mode = 'over'; swing = null; O.style.opacity = 1; }
+  needLeave = false;
+  [player.x, player.y] = freeSpot(x, y);
+  openMap(false); lastBrgy = ''; cardT = 0; cardP = null; document.getElementById('card').style.display = 'none';
+  vehicles.length = 0; for (let i = 0; i < 18; i++) spawnVehicle(true);
+}
+mapc.addEventListener('click', e => { const r = mapc.getBoundingClientRect(); travel((e.clientX - r.left - mapFit.ox) / mapFit.s, (e.clientY - r.top - mapFit.oy) / mapFit.s); });
+document.getElementById('q').addEventListener('input', e => buildList(e.target.value));
+mini.addEventListener('click', () => openMap(true));
+
+// ---------- input ----------
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') { if (e.key === 'Escape') openMap(false); return; }
+  keys[e.key.toLowerCase()] = true;
+  const k = e.key.toLowerCase();
+  if (mode === 'side' && !e.repeat) Side.key(k, true);
+  if (k === 'm') openMap(mapv.style.display !== 'block');
+  if (k === 'escape') openMap(false);
+  if (k === 'b') player.bike = !player.bike;
+  if (k === 'n') gameOffsetMs += 3600e3;
+  if (k === 'r') { pickWeather(true); }
+  if (k === 'h') { const el = document.getElementById('help'); el.style.display = el.style.display === 'none' ? '' : 'none'; }
+  if (k.startsWith('arrow') || k === ' ') e.preventDefault();
+});
+addEventListener('keyup', e => { const k = e.key.toLowerCase(); keys[k] = false; if (mode === 'side') Side.key(k, false); });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+if ('ontouchstart' in window) {
+  document.getElementById('pad').style.display = 'block'; document.getElementById('tbtn').style.display = 'block';
+  document.querySelectorAll('#pad button').forEach(b => {
+    const k = b.dataset.k.toLowerCase();
+    b.addEventListener('pointerdown', e => { e.preventDefault(); keys[k] = true; });
+    for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, () => { keys[k] = false; });
+  });
+  document.querySelector('[data-t=b]').onclick = () => player.bike = !player.bike;
+  document.querySelector('[data-t=m]').onclick = () => openMap(true);
+  for (const k of [' ', 'x']) { const b = document.querySelector(`[data-t="${k}"]`);
+    b.addEventListener('pointerdown', e => { e.preventDefault(); keys[k] = true; if (mode === 'side') Side.key(k, true); });
+    for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, () => { if (keys[k]) { keys[k] = false; if (mode === 'side') Side.key(k, false); } }); }
+}
+
+// ---------- map ⇄ street ----------
+let mode = 'over', swing = null, needLeave = false; // needLeave: just stepped off a street, so don't re-enter until off the road
+const SW = .5; // seconds for the camera swing
+const COLLECTED = new Set(), STAMPED = new Set();
+function saveProgress() { try { localStorage.setItem('pililla-walk', JSON.stringify({ c: [...COLLECTED], s: [...STAMPED] })); } catch (e) { } }
+function loadProgress() { try { const s = JSON.parse(localStorage.getItem('pililla-walk') || 'null'); if (s) { s.c.forEach(k => COLLECTED.add(k)); s.s.forEach(k => STAMPED.add(k)); } } catch (e) { } }
+function startSwing(to, fn, text) { swing = { t: 0, to, fn, done: false }; player.moving = false; if (text) toast = { text, t: 2 }; }
+function exitSide(x, y, up) { startSwing('over', () => { player.x = x; player.y = y; player.dir = up ? 3 : 0; needLeave = true; }); }
+const TMP = cv(1, 1), TX = TMP.getContext('2d');
+function squash(k) { // the camera tilts down to street level (or back up): squeeze the frame through a line
+  const s = Math.max(.03, Math.abs(1 - 2 * k));
+  if (TMP.width !== VW || TMP.height !== VH) { TMP.width = VW; TMP.height = VH; }
+  TX.drawImage(C, 0, 0); X.fillStyle = '#0d1117'; X.fillRect(0, 0, VW, VH);
+  X.drawImage(TMP, 0, 0, VW, VH, 0, Math.round((VH - VH * s) * .62), VW, Math.max(1, Math.round(VH * s)));
+  O.style.opacity = s;
+}
+
+// ---------- loop ----------
+let last = performance.now(), hudT = 0;
+function step(t) {
+  const dt = clamp((t - last) / 1000, 0, .05); last = Math.max(last, t); now += dt;
+  if (mapv.style.display !== 'block') {
+    if (swing) { swing.t += dt; if (!swing.done && swing.t >= SW / 2) { swing.done = true; if (swing.fn) swing.fn(); mode = swing.to; } if (swing.t >= SW) { swing = null; O.style.opacity = 1; } }
+    else if (mode === 'side') Side.frame(dt);
+    else {
+    let dx = (keys.arrowright || keys.d ? 1 : 0) - (keys.arrowleft || keys.a ? 1 : 0);
+    let dy = (keys.arrowdown || keys.s ? 1 : 0) - (keys.arrowup || keys.w ? 1 : 0);
+    player.moving = !!(dx || dy);
+    if (player.moving) {
+      if (dx && dy) { dx *= .7071; dy *= .7071; }
+      const sp = (player.bike ? 15 : keys.shift ? 9 : 5.5) * dt;
+      if (Math.abs(dx) > Math.abs(dy)) player.dir = dx < 0 ? 1 : 2; else player.dir = dy < 0 ? 3 : 0;
+      // sub-steps so fast bikes don't tunnel through thin walls
+      const n = Math.ceil(sp / .25);
+      for (let i = 0; i < n; i++) {
+        const nx = player.x + dx * sp / n, ny = player.y + dy * sp / n;
+        if (!hits(nx, player.y)) player.x = nx;
+        if (!hits(player.x, ny)) player.y = ny;
+      }
+      player.anim += dt * (player.bike ? 12 : keys.shift ? 11 : 8);
+    }
+    // walking onto a street enters it: the camera swings down into a side view along that road
+    const onRoad = roadish(tile(player.x | 0, player.y | 0)) || (player.moving && roadish(tile((player.x + dx * .8) | 0, (player.y + dy * .8) | 0))); // a tree at the kerb shouldn't keep you off the street
+    if (!onRoad) needLeave = false;
+    else if (!needLeave && player.moving) { const go = Side.enterAt(player.x, player.y); if (go) startSwing('side', go); else needLeave = true; }
+    }
+    const h = gameHour();
+    updateWeather(dt);
+    if (mode === 'over') { updateNPCs(dt, h); updateVehicles(dt); updateBoats(dt); }
+    // drift clouds with the wind (amihan: from the northeast)
+    for (const c of clouds) {
+      if (c.wx === undefined || Math.abs(c.wx - player.x) > 160 || Math.abs(c.wy - player.y) > 120) { c.wx = player.x + c.x * .6; c.wy = player.y + c.y * .6; }
+      c.wx -= dt * (1 + wx.wind * 3); c.wy += dt * (1 + wx.wind * 3) * .5;
+    }
+    // rain drops in screen space
+    const want = Math.floor(wx.rain * 420);
+    while (drops.length < want) drops.push({ x: Math.random() * (VW + 40), y: Math.random() * VH, l: 4 + Math.random() * 5, v: 260 + Math.random() * 120, sp: 0, sx: 0, sy: 0 });
+    if (drops.length > want) drops.length = want;
+    for (const d of drops) {
+      d.y += d.v * dt; d.x -= (2 + wx.wind * 5) * d.v / d.l * dt * .1; d.sp -= dt;
+      if (d.y > VH || Math.random() < dt * 1.5) { d.sp = .12; d.sx = d.x; d.sy = d.y + d.l; d.y = -10; d.x = Math.random() * (VW + 40); }
+    }
+    toast.t -= dt; cardT -= dt;
+    hudT -= dt; if (hudT < 0) { hudT = .25; updateHUD(); drawMini(); }
+    if (mode === 'side') Side.draw(); else render();
+    if (swing) squash(swing.t / SW);
+  }
+  requestAnimationFrame(step);
+}
+
+async function start() {
+  const bin = Uint8Array.from(atob(window.MAPZ), c => c.charCodeAt(0));
+  G = new Uint8Array(await new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+  if (G.length !== W * H) throw new Error('map size mismatch');
+  M.lakeLabel = [Math.round(W * .2), Math.round(H * .45)];
+  buildArt(); buildSprites(); buildMini(); prepRoads(); loadProgress();
+  player.spr = makePerson({ shirt: '#ffb703', pants: '#1d3557', hair: '#1a1410', skin: '#c68c5a' });
+  const church = M.pois.find(p => p.n === 'Saint Mary Magdalene Parish Church') || M.brgy[0];
+  [player.x, player.y] = freeSpot(church.x, church.y + 8);
+  spawnNPCs(); spawnBoats(); for (let i = 0; i < 18; i++) spawnVehicle(true);
+  pickWeather(); wx.state = gameDate().getUTCMonth() >= 5 && gameDate().getUTCMonth() <= 10 ? 'partly' : 'clear';
+  Object.assign(wx, { cloud: WX[wx.state].cloud, rain: 0, fog: 0 });
+  resize(); addEventListener('resize', () => { resize(); if (mapv.style.display === 'block') openMap(true); });
+  document.getElementById('load').remove();
+  toast = { text: 'Pililla, Rizal', t: 4 };
+  requestAnimationFrame(step);
+}
+start().catch(e => { document.getElementById('load').textContent = 'Could not load the map: ' + e.message; console.error(e); });
+</script>
+<script src="side.js?v=4"></script>
+</body>
+</html>
